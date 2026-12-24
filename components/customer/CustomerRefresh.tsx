@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 import { RefreshCw, WifiOff } from "lucide-react";
 import { CUSTOMER_FRESHNESS_MS, customerConnectionStatus, type CustomerConnection } from "@/lib/realtime/customer-connection";
+import { createReconnectingSubscription } from "@/lib/realtime/reconnecting-subscription";
 
 export type CustomerRefreshProps = {
   snapshotId: string;
@@ -17,7 +18,6 @@ export type CustomerRefreshProps = {
 export function CustomerRefresh({ snapshotId, checkedAt, slug, intervalMs = 10_000, timeZone = "Asia/Manila" }: CustomerRefreshProps) {
   const router = useRouter();
   const [, startTransition] = useTransition();
-  const [attempt, setAttempt] = useState(0);
   const [now, setNow] = useState(Date.parse(checkedAt));
   const [connection, setConnection] = useState<CustomerConnection>({
     online: true, channel: slug ? "connecting" : "polling", refreshing: false,
@@ -27,6 +27,7 @@ export function CustomerRefresh({ snapshotId, checkedAt, slug, intervalMs = 10_0
   const inFlight = useRef(false);
   const queued = useRef(false);
   const timeout = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const retryConnection = useRef<(() => void) | null>(null);
 
   const refresh = useCallback((queueIfBusy = true) => {
     if (!navigator.onLine) {
@@ -59,14 +60,42 @@ export function CustomerRefresh({ snapshotId, checkedAt, slug, intervalMs = 10_0
   }, [snapshotId, checkedAt, refresh]);
 
   useEffect(() => {
-    let disposed = false;
+    const subscription = slug ? createReconnectingSubscription({
+      connect: async (onStatus, invalidate) => {
+        const { createPublicRealtimeClient } = await import("@/lib/supabase/public-realtime");
+        const supabase = createPublicRealtimeClient();
+        const channel = supabase.channel(`public-restaurant:${slug}`);
+        const close = async () => {
+          try { await supabase.removeChannel(channel); }
+          finally { await supabase.realtime.disconnect(); }
+        };
+        try {
+          channel.on("broadcast", { event: "invalidated" }, invalidate).subscribe(onStatus);
+        } catch (error) {
+          await close();
+          throw error;
+        }
+        return close;
+      },
+      onState: (channel) => {
+        setConnection((value) => ({ ...value, channel, confirmed: channel === "subscribed" ? false : value.confirmed }));
+        if (channel === "subscribed") refresh();
+      },
+      onInvalidation: () => refresh(),
+    }) : null;
+    retryConnection.current = subscription ? () => subscription.start() : null;
     const offline = () => {
+      subscription?.pause();
       if (timeout.current) clearTimeout(timeout.current);
       inFlight.current = false;
       queued.current = false;
       setConnection((value) => ({ ...value, online: false, refreshing: false, confirmed: false }));
     };
-    const online = () => setAttempt((value) => value + 1);
+    const online = () => {
+      setConnection((value) => ({ ...value, online: true, confirmed: false }));
+      subscription?.start();
+      refresh(false);
+    };
     const visible = () => { if (document.visibilityState === "visible") refresh(false); };
     window.addEventListener("offline", offline);
     window.addEventListener("online", online);
@@ -74,26 +103,13 @@ export function CustomerRefresh({ snapshotId, checkedAt, slug, intervalMs = 10_0
     const timer = window.setInterval(visible, intervalMs);
     const clock = window.setInterval(() => setNow(Date.now()), 5_000);
     setConnection((value) => ({ ...value, online: navigator.onLine, confirmed: false, channel: slug ? "connecting" : "polling" }));
-    refresh(false);
-    let removeChannel = () => {};
-    if (slug) void import("@/lib/supabase/client").then(({ createClient }) => {
-      if (disposed) return;
-      const supabase = createClient();
-      const channel = supabase.channel(`public-restaurant:${slug}`)
-      .on("broadcast", { event: "invalidated" }, () => { if (!disposed) refresh(); })
-      .subscribe((status) => {
-        if (disposed) return;
-        if (status === "SUBSCRIBED") {
-          setConnection((value) => ({ ...value, channel: "subscribed", confirmed: false }));
-          refresh();
-        } else if (["CHANNEL_ERROR", "TIMED_OUT", "CLOSED"].includes(status)) {
-          setConnection((value) => ({ ...value, channel: "error" }));
-        }
-      });
-      removeChannel = () => { void supabase.removeChannel(channel); };
-    }).catch(() => { if (!disposed) setConnection((value) => ({ ...value, channel: "error" })); });
+    if (navigator.onLine) {
+      subscription?.start();
+      refresh(false);
+    }
     return () => {
-      disposed = true;
+      retryConnection.current = null;
+      subscription?.dispose();
       clearInterval(timer);
       clearInterval(clock);
       if (timeout.current) clearTimeout(timeout.current);
@@ -102,9 +118,8 @@ export function CustomerRefresh({ snapshotId, checkedAt, slug, intervalMs = 10_0
       window.removeEventListener("offline", offline);
       window.removeEventListener("online", online);
       document.removeEventListener("visibilitychange", visible);
-      removeChannel();
     };
-  }, [slug, intervalMs, attempt, refresh]);
+  }, [slug, intervalMs, refresh]);
 
   const status = customerConnectionStatus(connection, now);
   const label = {
@@ -123,8 +138,8 @@ export function CustomerRefresh({ snapshotId, checkedAt, slug, intervalMs = 10_0
         {label}
       </p>
       <button type="button" disabled={connection.refreshing || !connection.online} onClick={() => {
-        if (slug && connection.channel !== "subscribed") setAttempt((value) => value + 1);
-        else refresh();
+        if (connection.channel !== "subscribed") retryConnection.current?.();
+        refresh();
       }} className="inline-flex min-h-11 items-center gap-2 rounded-lg px-3 font-semibold text-emerald-800 hover:bg-emerald-50 disabled:opacity-50">
         <RefreshCw size={14} className={connection.refreshing ? "animate-spin" : ""} />
         {connection.refreshing ? "Checking…" : "Refresh now"}
