@@ -91,6 +91,14 @@ test("employee clearing and future bookings agree with manager and customer view
     await publicPage.goto("/restaurants/" + slug);
     await expect(publicPage.getByRole("button", { name: /G1, 4 seats, Reserved/ })).toBeVisible();
     await expect(publicPage.getByText("1 of 2", { exact: true })).toBeVisible();
+    await expect(publicPage.getByText("Live updates connected", { exact: true })).toBeVisible({ timeout: 30_000 });
+    await publicPage.context().setOffline(true);
+    try {
+      await expect(publicPage.getByText("Offline — showing the last checked status", { exact: true })).toBeVisible();
+    } finally {
+      await publicPage.context().setOffline(false);
+    }
+    await expect(publicPage.getByText("Live updates connected", { exact: true })).toBeVisible({ timeout: 30_000 });
     await expect(manager.getByRole("button", { name: /G1, 4 seats, Reserved/ })).toBeVisible();
     const staffFloor = staff.locator("#floor");
     await expect(staffFloor.getByRole("button", { name: "Reserve", exact: true })).toHaveCount(0);
