@@ -1,6 +1,9 @@
 import Link from "next/link";
 import { DatabaseUnavailable } from "@/components/DatabaseUnavailable";
-import { requirePlatformAdmin } from "@/lib/admin/auth";
+import { notFound } from "next/navigation";
+import { requireReviewer, reviewerScope, type Reviewer } from "@/lib/admin/validators";
+import { readFlash } from "@/lib/flash";
+import { ClearFlash } from "@/components/ui/ClearFlash";
 import type { Prisma } from "@/lib/generated/prisma/client";
 import { formatScheduledAt } from "@/lib/helpers";
 import { prisma } from "@/lib/prisma";
@@ -10,8 +13,9 @@ import { reportDataError } from "@/lib/server/data-error";
 const pageSize = 20;
 type Query = { view?: string; status?: string; q?: string; page?: string };
 
-async function loadApplications(status: string, q: string, page: number) {
+async function loadApplications(status: string, q: string, page: number, actor: Reviewer) {
   const where: Prisma.RestaurantApplicationWhereInput = {
+    AND: [reviewerScope(actor)],
     status: Object.hasOwn(applicationLabels, status) ? status as keyof typeof applicationLabels : undefined,
     OR: q ? [
       { name: { contains: q, mode: "insensitive" } }, { applicantName: { contains: q, mode: "insensitive" } },
@@ -59,18 +63,22 @@ async function loadListings(status: string, q: string, page: number) {
 }
 
 export default async function RestaurantAdminPage({ searchParams }: { searchParams: Promise<Query> }) {
-  await requirePlatformAdmin();
+  const actor = await requireReviewer();
   const query = await searchParams;
   const listings = query.view === "listings";
+  if (listings && actor.grantId) notFound();
+  const message = actor.grantId ? await readFlash("message") : null;
   const view = listings ? "listings" : "applications";
   const status = typeof query.status === "string" ? query.status : "";
   const q = typeof query.q === "string" ? query.q.replaceAll("\0", "").trim().slice(0, 100) : "";
   const requestedPage = Number(query.page);
   const page = Number.isInteger(requestedPage) && requestedPage > 0 ? Math.min(requestedPage, 10_000) : 1;
-  const options = listings ? { REQUESTED: "Publication requested", ...lifecycleLabels } : applicationLabels;
+  const options = listings ? { REQUESTED: "Publication requested", ...lifecycleLabels }
+    : actor.grantId ? { PENDING: applicationLabels.PENDING, NEEDS_INFORMATION: applicationLabels.NEEDS_INFORMATION }
+    : applicationLabels;
   let data: Awaited<ReturnType<typeof loadApplications | typeof loadListings>>;
   try {
-    data = await (listings ? loadListings : loadApplications)(status, q, page);
+    data = listings ? await loadListings(status, q, page) : await loadApplications(status, q, page, actor);
   } catch {
     return <DatabaseUnavailable reference={reportDataError("restaurant-review-queue", new Error("Review queue lookup failed"))} />;
   }
@@ -79,6 +87,8 @@ export default async function RestaurantAdminPage({ searchParams }: { searchPara
   return (
     <>
       <h1 className="text-3xl font-bold tracking-tight text-stone-950">{listings ? "Restaurant listings" : "Restaurant applications"}</h1>
+      {message && <><ClearFlash /><p role="status" className="mt-3 rounded-xl bg-emerald-50 p-3 text-sm text-emerald-900">{message}</p></>}
+      {actor.grantId && <p className="mt-2 text-sm text-stone-600">Only open applications from other accounts appear here. Approved restaurants still need admin publication.</p>}
       <p className="mt-2 text-sm leading-6 text-stone-600">{listings ? "Review publication requests and manage customer access." : "Review submissions, verify applicants, and track decisions."}</p>
       <form method="get" action="/admin/restaurants" className="mt-6 grid items-end gap-3 rounded-2xl border border-stone-200 bg-white p-4 sm:grid-cols-[1fr_13rem_auto]">
         <input name="view" type="hidden" value={view} />

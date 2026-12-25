@@ -54,6 +54,34 @@ testDatabase("restaurant review and publication", () => {
     };
   }
 
+  it("rejects self-review and revoked grants, and attributes approval only to the active validator", async () => {
+    const [applicant, validator] = await Promise.all([profile("applicant"), profile("validator")]);
+    const { id } = await submitRestaurantApplication(client, submission(applicant, `Kitchen ${randomUUID()}`));
+    const grant = (user: typeof validator) => client.restaurantValidator.create({
+      data: { profileId: user.id, email: user.email },
+    });
+    const own = await grant(applicant);
+    const original = await grant(validator);
+    const approve = (actor: typeof validator, grantId: string) => reviewRestaurantApplication(client, {
+      id, actor: { ...actor, grantId }, revision: 0, decision: { action: "APPROVED", checks },
+    });
+    await expect(approve(applicant, own.id)).rejects.toThrow("not available");
+    await expect(approve(validator, own.id)).rejects.toThrow("access has changed");
+    await expect(approve({ ...validator, email: "changed@example.com" }, original.id)).rejects.toThrow("access has changed");
+    await client.restaurantValidator.delete({ where: { id: original.id } });
+    const replacement = await grant(validator);
+    await expect(approve(validator, original.id)).rejects.toThrow("access has changed");
+    await approve(validator, replacement.id);
+    const result = await client.restaurantApplication.findUniqueOrThrow({ where: { id } });
+    restaurantIds.push(result.restaurantId!);
+    expect(result.reviewedById).toBe(validator.id);
+    expect(await client.restaurantMembership.count({ where: { profileId: validator.id } })).toBe(0);
+    await expect(reviewRestaurantApplication(client, {
+      id, actor: { ...validator, grantId: replacement.id }, revision: result.revision,
+      decision: { action: "NOTE_ADDED", message: "No post-approval access" },
+    })).rejects.toThrow("not available");
+  });
+
   it("serializes duplicate submissions, preserves revisions and provisions exactly once", async () => {
     const [applicant, other, actor] = await Promise.all([profile("applicant"), profile("other"), profile("admin")]);
     const input = submission(applicant, `Kitchen ${randomUUID()}`);

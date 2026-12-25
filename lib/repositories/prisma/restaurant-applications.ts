@@ -108,13 +108,21 @@ type ReviewDecision =
   | { action: "DECLINED" | "INFORMATION_REQUESTED" | "NOTE_ADDED"; message: string };
 
 export async function reviewRestaurantApplication(client: PrismaClient, input: {
-  actor: ReviewActor;
+  actor: ReviewActor & { grantId?: string | null };
   id: string;
   revision: number;
   decision: ReviewDecision;
 }) {
   return client.$transaction(async (tx) => {
     const { id, actor, decision, revision } = input;
+    if (actor.grantId) {
+      // Serialize decisions with revocation. A later re-grant cannot revive an old request.
+      const grants = await tx.$queryRaw<{ id: string }[]>`
+        SELECT "id" FROM "RestaurantValidator" WHERE "id" = ${actor.grantId}::uuid
+          AND "profileId" = ${actor.id}::uuid AND "email" = ${actor.email.trim().toLowerCase()} FOR SHARE
+      `;
+      if (!grants.length) throw new RestaurantReviewError("Validator access has changed. Refresh the page.");
+    }
     await lockedApplication(tx, id);
     const application = await tx.restaurantApplication.findUnique({
       where: { id },
@@ -124,6 +132,11 @@ export async function reviewRestaurantApplication(client: PrismaClient, input: {
       throw new RestaurantReviewError("This application changed. Refresh the page to see its latest status.");
     }
     const { status, applicantId } = application;
+    if (actor.grantId && (!applicantId || applicantId === actor.id ||
+      application.applicantEmail.toLowerCase() === actor.email.toLowerCase() ||
+      (status !== "PENDING" && status !== "NEEDS_INFORMATION"))) {
+      throw new RestaurantReviewError("This application is not available for your review.");
+    }
     const mayDecline = decision.action === "DECLINED" && status === "NEEDS_INFORMATION";
     if (decision.action !== "NOTE_ADDED" && status !== "PENDING" && !mayDecline) {
       throw new RestaurantReviewError("Only pending applications can be decided. Wait for the applicant’s reply if information was requested.");
@@ -188,7 +201,7 @@ export async function findPossibleRestaurantDuplicates(client: PrismaClient, app
   mapsUrl: string;
   phone: string;
   businessEmail: string;
-}) {
+}, validator?: ReviewActor) {
   return Promise.all([
     client.$queryRaw<Array<{ id: string; name: string; location: string; exact: boolean }>>`
       SELECT "id", "name", "location",
@@ -203,6 +216,8 @@ export async function findPossibleRestaurantDuplicates(client: PrismaClient, app
     client.$queryRaw<Array<{ id: string; name: string; status: RestaurantApplicationStatus }>>`
       SELECT "id", "name", "status" FROM "RestaurantApplication"
       WHERE "id" <> ${application.id}::uuid AND "status" <> 'DECLINED'
+        ${validator ? Prisma.sql`AND "status" IN ('PENDING', 'NEEDS_INFORMATION')
+          AND "applicantId" <> ${validator.id}::uuid AND lower("applicantEmail") <> lower(${validator.email})` : Prisma.empty}
         AND ("businessKey" = ${application.businessKey} OR lower("name") = lower(${application.name}) OR lower("location") = lower(${application.address})
           OR "mapsUrl" = ${application.mapsUrl} OR "businessEmail" = ${application.businessEmail}
           OR regexp_replace("phone", '[^0-9]', '', 'g') = ${application.phone.replace(/\D/g, "")})
