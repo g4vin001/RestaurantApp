@@ -46,7 +46,7 @@ export async function grantValidator(_state: ReviewFormState, form: FormData): P
   }
 }
 
-export async function revokeValidator(id: string, _state: ReviewFormState, _form: FormData): Promise<ReviewFormState> {
+export async function revokeValidator(id: string): Promise<ReviewFormState> {
   const admin = await requirePlatformAdmin();
   if (!reviewUuid(id)) return { error: "Invalid grant." };
   try {

@@ -108,14 +108,14 @@ type ReviewDecision =
   | { action: "DECLINED" | "INFORMATION_REQUESTED" | "NOTE_ADDED"; message: string };
 
 export async function reviewRestaurantApplication(client: PrismaClient, input: {
-  actor: ReviewActor & { grantId?: string | null };
+  actor: ReviewActor & { grantId: string | null };
   id: string;
   revision: number;
   decision: ReviewDecision;
 }) {
   return client.$transaction(async (tx) => {
     const { id, actor, decision, revision } = input;
-    if (actor.grantId) {
+    if (actor.grantId !== null) {
       // Serialize decisions with revocation. A later re-grant cannot revive an old request.
       const grants = await tx.$queryRaw<{ id: string }[]>`
         SELECT "id" FROM "RestaurantValidator" WHERE "id" = ${actor.grantId}::uuid
@@ -132,7 +132,7 @@ export async function reviewRestaurantApplication(client: PrismaClient, input: {
       throw new RestaurantReviewError("This application changed. Refresh the page to see its latest status.");
     }
     const { status, applicantId } = application;
-    if (actor.grantId && (!applicantId || applicantId === actor.id ||
+    if (actor.grantId !== null && (!applicantId || applicantId === actor.id ||
       application.applicantEmail.toLowerCase() === actor.email.toLowerCase() ||
       (status !== "PENDING" && status !== "NEEDS_INFORMATION"))) {
       throw new RestaurantReviewError("This application is not available for your review.");

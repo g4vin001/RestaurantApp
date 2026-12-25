@@ -97,7 +97,7 @@ testDatabase("restaurant review and publication", () => {
     expect(await client.restaurantMembership.count({ where: { profileId: winner.id } })).toBe(0);
 
     const decide = (revision: number, decision: Parameters<typeof reviewRestaurantApplication>[1]["decision"]) =>
-      reviewRestaurantApplication(client, { id, actor, revision, decision });
+      reviewRestaurantApplication(client, { id, actor: { ...actor, grantId: null }, revision, decision });
     await expect(decide(0, { action: "APPROVED", checks: { ...checks, authority: false } })).rejects.toThrow("verification");
     await decide(0, { action: "INFORMATION_REQUESTED", message: "Supply the authorization letter." });
     await expect(submitRestaurantApplication(client, {
@@ -140,7 +140,7 @@ testDatabase("restaurant review and publication", () => {
     const application = await client.restaurantApplication.findUniqueOrThrow({ where: { id } });
     const [similar] = await findPossibleRestaurantDuplicates(client, application);
     expect(similar).toContainEqual(expect.objectContaining({ id: candidate.id, exact: false }));
-    await reviewRestaurantApplication(client, { actor, id, revision: 0, decision: { action: "APPROVED", checks } });
+    await reviewRestaurantApplication(client, { actor: { ...actor, grantId: null }, id, revision: 0, decision: { action: "APPROVED", checks } });
     const restaurant = await client.restaurant.findFirstOrThrow({ where: { application: { id } } });
     restaurantIds.push(restaurant.id);
     const restaurantId = restaurant.id;
