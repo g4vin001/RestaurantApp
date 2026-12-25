@@ -1,6 +1,9 @@
 "use server";
 
 import { requirePlatformAdmin } from "@/lib/admin/auth";
+import { requireReviewer } from "@/lib/admin/validators";
+import { redirect } from "next/navigation";
+import { setFlash } from "@/lib/flash";
 import type { ReviewFormState } from "@/components/review/ReviewForms";
 import { prisma } from "@/lib/prisma";
 import { reviewRestaurantApplication } from "@/lib/repositories/prisma/restaurant-applications";
@@ -10,7 +13,7 @@ import { notifyRestaurantReview } from "@/lib/restaurants/review-email";
 import { reviewError } from "@/lib/restaurants/review-errors";
 
 export async function decideApplication(id: string, _state: ReviewFormState, form: FormData): Promise<ReviewFormState> {
-  const actor = await requirePlatformAdmin();
+  const actor = await requireReviewer();
   let result: Awaited<ReturnType<typeof reviewRestaurantApplication>>;
   const action = form.get("decision");
   try {
@@ -32,6 +35,10 @@ export async function decideApplication(id: string, _state: ReviewFormState, for
   }
   const message = action === "NOTE_ADDED" ? "Internal note saved."
     : `Decision saved. ${await notifyRestaurantReview(result, "/onboarding/restaurant")}`;
+  if (actor.grantId && (action === "APPROVED" || action === "DECLINED")) {
+    await setFlash("message", message);
+    redirect("/admin/restaurants");
+  }
   return { message, refresh: true };
 }
 

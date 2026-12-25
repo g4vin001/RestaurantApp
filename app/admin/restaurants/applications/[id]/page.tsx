@@ -4,7 +4,7 @@ import { PageCard } from "@/components/PageCard";
 import { ReviewForm, ReviewNotice } from "@/components/review/ReviewForms";
 import { ReviewHistory } from "@/components/review/ReviewHistory";
 import { DatabaseUnavailable } from "@/components/DatabaseUnavailable";
-import { requirePlatformAdmin } from "@/lib/admin/auth";
+import { requireReviewer, reviewerScope, type Reviewer } from "@/lib/admin/validators";
 import { applicantRelationships } from "@/lib/auth/restaurant-onboarding";
 import { formatScheduledAt } from "@/lib/helpers";
 import { prisma } from "@/lib/prisma";
@@ -13,25 +13,25 @@ import { applicationLabels, approvalChecks, lifecycleLabels, reviewUuid } from "
 import { reportDataError } from "@/lib/server/data-error";
 import { decideApplication } from "../../actions";
 
-async function loadApplication(id: string) {
-  const application = await prisma.restaurantApplication.findUnique({
-    where: { id },
+async function loadApplication(id: string, actor: Reviewer) {
+  const application = await prisma.restaurantApplication.findFirst({
+    where: { id, ...reviewerScope(actor) },
     include: {
       history: { orderBy: [{ createdAt: "desc" }, { id: "desc" }] },
       evidence: { select: { id: true, filename: true, submittedAt: true }, orderBy: { submittedAt: "desc" } },
       restaurant: { select: { id: true, lifecycle: true } },
     },
   });
-  return application ? { application, duplicates: await findPossibleRestaurantDuplicates(prisma, application) } : null;
+  return application ? { application, duplicates: await findPossibleRestaurantDuplicates(prisma, application, actor.grantId ? actor : undefined) } : null;
 }
 
 export default async function ApplicationReviewPage({ params }: { params: Promise<{ id: string }> }) {
-  await requirePlatformAdmin();
+  const actor = await requireReviewer();
   const { id } = await params;
   if (!reviewUuid(id)) notFound();
   let data: Awaited<ReturnType<typeof loadApplication>>;
   try {
-    data = await loadApplication(id);
+    data = await loadApplication(id, actor);
   } catch {
     return <DatabaseUnavailable reference={reportDataError("restaurant-review-details", new Error("Application lookup failed"))} />;
   }
@@ -63,7 +63,7 @@ export default async function ApplicationReviewPage({ params }: { params: Promis
       </div>
       <p className="mt-2 text-sm text-stone-600">Submitted {formatScheduledAt(application.submittedAt.toISOString())} · Updated {formatScheduledAt(application.updatedAt.toISOString())}</p>
       <ReviewNotice />
-      {application.restaurant && <Link href={`/admin/restaurants/listings/${application.restaurant.id}`} className="review-secondary mt-4">Restaurant listing · {lifecycleLabels[application.restaurant.lifecycle]}</Link>}
+      {!actor.grantId && application.restaurant && <Link href={`/admin/restaurants/listings/${application.restaurant.id}`} className="review-secondary mt-4">Restaurant listing · {lifecycleLabels[application.restaurant.lifecycle]}</Link>}
       <div className="mt-5 grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,0.9fr)]">
         <div className="min-w-0">
           <PageCard>
@@ -91,7 +91,7 @@ export default async function ApplicationReviewPage({ params }: { params: Promis
             <h2 className="text-lg font-semibold text-stone-950">Potential duplicate listings</h2>
             {listings.length === 0 && applications.length === 0 ? <p className="mt-2 text-sm text-stone-600">No matches found in the current listings or applications.</p> : <ul className="mt-3 space-y-3 text-sm text-stone-700">
               {listings.map((item) => <li key={item.id}>
-                <Link href={`/admin/restaurants/listings/${item.id}`} className="font-semibold text-emerald-900 underline">{item.name}</Link> · {item.location}
+                {actor.grantId ? item.name : <Link href={`/admin/restaurants/listings/${item.id}`} className="font-semibold text-emerald-900 underline">{item.name}</Link>} · {item.location}
                 {item.exact && <p className="mt-1 font-medium text-rose-800">Exact name and address match. Resolve the existing listing before approval.</p>}
               </li>)}
               {applications.map((item) => <li key={item.id}>
@@ -112,7 +112,7 @@ export default async function ApplicationReviewPage({ params }: { params: Promis
               </> : <li>This earlier application has no recorded email verification timestamp.</li>}
             </ul>
             {pending && !exactDuplicate && verifiedSubmission && <>
-              <p className="mb-3 mt-5 text-sm font-semibold text-stone-900">Administrator confirmation</p>
+              <p className="mb-3 mt-5 text-sm font-semibold text-stone-900">Reviewer confirmation</p>
               <p className="mb-4 text-sm text-stone-600">Check the location independently and use the supporting evidence to confirm authorization.</p>
               <ReviewForm action={action} submit="Approve application" confirmation="Approve this application and give the applicant owner access to a private restaurant workspace?">
                 {hidden("APPROVED")}
@@ -149,7 +149,7 @@ export default async function ApplicationReviewPage({ params }: { params: Promis
           </PageCard>}
           <PageCard>
             <h2 className="text-lg font-semibold text-stone-950">Internal note</h2>
-            <p className="mb-4 mt-1 text-sm text-stone-600">Visible to platform administrators.</p>
+            <p className="mb-4 mt-1 text-sm text-stone-600">Visible to authorized reviewers, not the applicant.</p>
             <ReviewForm key={application.revision} action={action} submit="Save internal note">
               {hidden("NOTE_ADDED")}
               <label className="block text-sm font-medium">Note

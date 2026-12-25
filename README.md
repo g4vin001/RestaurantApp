@@ -141,7 +141,7 @@ restaurant's four-digit PIN; staff then clock in through `/work`.
 3. Sign in as the platform administrator and unlock `/admin`. Open
    **Restaurant applications and publication** to search, filter, review
    evidence, request information, decline with a reason, or approve. Only
-   administrators can view evidence and internal notes. Check the business,
+   authorized reviewers can view evidence and internal notes. Check the business,
    the location, the applicant's authority, and contact details independently.
    Supabase confirms the account email and Halina validates the Maps link format.
 4. Approval gives the applicant an owner membership and a private workspace
@@ -151,6 +151,18 @@ restaurant's four-digit PIN; staff then clock in through `/work`.
 5. **Suspend restaurant** hides a published listing and stops new public
    requests. Managers and authorized staff can handle existing reservations
    and waitlist entries. **Restore restaurant** resumes public access.
+
+**Delegating application review:** Apply the `restaurant_validators` Prisma migration
+before rollout. Granting access requires the server-only `SUPABASE_SERVICE_ROLE_KEY`
+to confirm the target identity with Supabase Auth. In the unlocked admin panel,
+open **Restaurant validators** and enter an existing verified Halina email.
+The validator signs in normally and selects **Review applications**. They can
+review evidence, leave notes, request information, approve or decline other
+people’s open applications. Approval creates a private workspace, not a public
+listing. Publication, suspension and managing validators remain admin-only.
+Grants bind to account ID and email; after an email change revoke and reissue.
+Revocation blocks subsequent requests, not previously downloaded copies.
+Both access changes are recorded in AdminAuditLog. No accounts are pre-granted.
 
 The two restaurant review migrations extend the existing application table
 and import earlier decisions into history. Ask for fresh information and

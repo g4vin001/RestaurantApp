@@ -185,6 +185,15 @@ model Profile {
   importBatches          SyntheticImportBatch[]
   restaurantApplications RestaurantApplication[] @relation("RestaurantApplicationApplicant")
   reviewedApplications  RestaurantApplication[] @relation("RestaurantApplicationReviewer")
+  validatorGrant         RestaurantValidator?
+}
+
+model RestaurantValidator {
+  id        String   @id @default(uuid()) @db.Uuid
+  profileId String   @unique @db.Uuid
+  email     String
+  grantedAt DateTime @default(now())
+  profile   Profile  @relation(fields: [profileId], references: [id], onDelete: Cascade)
 }
 
 enum RestaurantApplicationStatus {

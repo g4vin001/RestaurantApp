@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
 import { Pool } from "pg";
+import { createClient } from "@supabase/supabase-js";
 
 const onboarding = "/onboarding/restaurant";
 const pdf = Buffer.from("%PDF-1.7\n%%EOF");
@@ -98,6 +99,48 @@ test("verified applicant, administrator and customer complete the publication an
     await logIn(reviewer, process.env.ADMIN_EMAIL!, process.env.HALINA_E2E_ADMIN_PASSWORD!, "/admin");
     await reviewer.getByLabel("Admin password").fill(process.env.ADMIN_PANEL_PASSWORD!);
     await reviewer.getByRole("button", { name: "Unlock", exact: true }).click();
+    const validatorEmail = `validator-${suffix}@example.com`;
+    const service = createClient(api, process.env.HALINA_E2E_SERVICE_ROLE_KEY!, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+    const created = await service.auth.admin.createUser({ email: validatorEmail, password, email_confirm: true });
+    if (!created.data.user) throw new Error("Could not create validator fixture");
+    const validator = await browser.newPage();
+    try {
+      await logIn(validator, validatorEmail, password, "/");
+      await expect(validator.getByRole("button", { name: "Log out" })).toBeVisible();
+      expect((await validator.request.get(docPath)).status()).toBe(404);
+      await reviewer.getByRole("link", { name: "Restaurant validators" }).click();
+      await reviewer.getByLabel("Verified Halina email").fill(validatorEmail.toUpperCase());
+      await confirmAction(reviewer, "Grant access");
+      await expect(reviewer.getByRole("button", { name: "Revoke access" })).toBeVisible();
+      await validator.reload();
+      await validator.getByRole("link", { name: "Review applications" }).click();
+      await validator.getByRole("link", { name: restaurantName }).click();
+      await expect(validator.getByRole("button", { name: "Approve application" })).toBeVisible();
+      expect((await validator.request.get(docPath)).status()).toBe(200);
+      await validator.getByLabel("Note", { exact: true }).fill("Verified by delegated reviewer");
+      await validator.getByRole("button", { name: "Save internal note" }).click();
+      await expect(validator.getByText("Verified by delegated reviewer", { exact: true })).toBeVisible();
+      for (const [path, heading] of [
+        ["/admin", "Platform administration"], ["/admin/validators", "Restaurant validators"],
+        ["/admin/restaurants?view=listings", "Restaurant listings"],
+      ]) {
+        await validator.goto(path);
+        await expect(validator.getByRole("heading", { name: heading, exact: true })).toHaveCount(0);
+      }
+      await confirmAction(reviewer, "Revoke access");
+      await expect(reviewer.getByText(/No validators added/)).toBeVisible();
+      expect((await validator.request.get(docPath)).status()).toBe(404);
+      await validator.goto("/admin/restaurants");
+      await expect(validator.getByRole("heading", { name: "Restaurant applications" })).toHaveCount(0);
+      const audit = await pool.query('SELECT action FROM "AdminAuditLog" WHERE "targetId" = $1 ORDER BY "createdAt"', [created.data.user.id]);
+      expect(audit.rows.map((row) => row.action)).toEqual(["VALIDATOR_GRANTED", "VALIDATOR_REVOKED"]);
+    } finally {
+      await validator.close();
+      await service.auth.admin.deleteUser(created.data.user.id);
+    }
+    await reviewer.goto("/admin");
     await reviewer.getByRole("link", { name: "Restaurant applications and publication" }).click();
     await reviewer.getByLabel("Search").fill(suffix);
     await reviewer.getByLabel("Status").selectOption("PENDING");

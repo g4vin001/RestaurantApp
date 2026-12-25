@@ -85,6 +85,7 @@ export default async function AdminPage() {
       </p>
       <div className="mt-5 flex flex-wrap gap-3">
         <Link href="/admin/restaurants" className="review-primary">Restaurant applications and publication</Link>
+        <Link href="/admin/validators" className="review-secondary">Restaurant validators</Link>
         <Link href="/admin/data-lab" className="review-secondary">Operations Data Lab</Link>
       </div>
 

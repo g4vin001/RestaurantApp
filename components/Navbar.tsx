@@ -4,6 +4,7 @@ import { logout } from "@/app/login/actions";
 import { getCurrentAuthIdentity } from "@/lib/auth/current-identity";
 import { getActiveManagerMembership } from "@/lib/auth/manager-membership";
 import { hasEligibleWorkplace } from "@/lib/staff/access";
+import { validatorGrant } from "@/lib/admin/validators";
 
 export async function Navbar() {
   if (process.env.NEXT_PUBLIC_HALINA_DEMO_MODE === "true") {
@@ -30,11 +31,14 @@ export async function Navbar() {
   const user = await getCurrentAuthIdentity();
   let showWork = false;
   let showManager = false;
+  let showReviews = false;
   if (user) {
-    const [work, manager] = await Promise.allSettled([
+    const [work, manager, grant] = await Promise.allSettled([
       hasEligibleWorkplace(user),
       getActiveManagerMembership(user.id),
+      user.email ? validatorGrant(user.id, user.email) : null,
     ]);
+    showReviews = grant.status === "fulfilled" && Boolean(grant.value);
     showWork = work.status === "fulfilled" && work.value;
     showManager = manager.status === "fulfilled" && Boolean(manager.value);
     if (work.status === "rejected") console.error("[halina:navbar-work-access]", work.reason);
@@ -54,6 +58,7 @@ export async function Navbar() {
           {user ? (
             <>
               <Link href="/reservations">My reservations</Link>
+              {showReviews && <Link href="/admin/restaurants">Review applications</Link>}
               {showManager ? <Link href="/manager">Manager</Link> : <Link href="/onboarding/restaurant">List a restaurant</Link>}
               {showManager && <Link href="/onboarding/restaurant">Restaurant application</Link>}
               {showWork && (
